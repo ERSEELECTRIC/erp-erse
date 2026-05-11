@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>ERP ERSE - Generador de Cotizaciones</title>
+    <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; background-color: #f0f2f5; color: #333; }
+        .container { max-width: 1000px; margin: 30px auto; background: #fff; padding: 40px; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
+        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0056b3; padding-bottom: 20px; margin-bottom: 30px; }
+        .company-info h1 { margin: 0; color: #0056b3; font-size: 24px; }
+        .quote-meta { text-align: right; }
+        .quote-meta h2 { margin: 0; color: #d9534f; font-size: 28px; }
+        .section { margin-bottom: 25px; }
+        .section h3 { border-left: 5px solid #0056b3; padding-left: 10px; margin-bottom: 15px; }
+        input, select { padding: 10px; border: 1px solid #ccc; border-radius: 4px; width: 100%; box-sizing: border-box; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+        th { background-color: #f8f9fa; border: 1px solid #dee2e6; padding: 12px; text-align: left; }
+        td { border: 1px solid #dee2e6; padding: 10px; }
+        .totals { float: right; width: 300px; margin-top: 20px; }
+        .total-row { display: flex; justify-content: space-between; padding: 5px 0; }
+        .total-row.final { border-top: 2px solid #333; font-weight: bold; font-size: 1.2em; margin-top: 10px; }
+        .btn { padding: 12px 25px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; transition: 0.3s; }
+        .btn-add { background-color: #28a745; color: white; }
+        .btn-generate { background-color: #007bff; color: white; width: 100%; margin-top: 30px; font-size: 1.1em; }
+        .btn:hover { opacity: 0.8; }
+        #resultados_busqueda { position: absolute; background: white; border: 1px solid #ddd; width: 400px; z-index: 100; max-height: 200px; overflow-y: auto; }
+        .resultado-item { padding: 8px; cursor: pointer; }
+        .resultado-item:hover { background: #f0f0f0; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <div class="company-info">
+            <h1>ERSE ELECTRIC SPA</h1>
+            <p>RUT: 77.638.085-7<br>Email: ventas@erse.cl<br>Web: www.erse.cl</p>
+        </div>
+        <div class="quote-meta">
+            <h2>COTIZACIÓN</h2>
+            <p>N° <input type="number" id="num_cot" style="width: 100px;" value="5527"></p>
+        </div>
+    </div>
+
+    <div class="section">
+        <h3>Datos del Cliente</h3>
+        <div style="position: relative;">
+            <input type="text" id="buscar_cliente" placeholder="Buscar por Razón Social o RUT..." onkeyup="buscarCliente(this.value)">
+            <div id="resultados_busqueda"></div>
+        </div>
+        <div id="datos_cliente_display" style="margin-top: 15px; display: none; background: #f8f9fa; padding: 15px; border-radius: 4px;">
+            </div>
+    </div>
+
+    <div class="section">
+        <h3>Ítems de Cotización</h3>
+        <table id="tabla_items">
+            <thead>
+                <tr>
+                    <th width="15%">Código</th>
+                    <th>Descripción</th>
+                    <th width="10%">Cant.</th>
+                    <th width="15%">Precio Unit.</th>
+                    <th width="15%">Total</th>
+                    <th width="5%"></th>
+                </tr>
+            </thead>
+            <tbody id="cuerpo_tabla">
+                </tbody>
+        </table>
+        <button class="btn btn-add" style="margin-top: 15px;" onclick="agregarFila()">+ Agregar Producto</button>
+    </div>
+
+    <div class="totals">
+        <div class="total-row"><span>Subtotal:</span><span>$ <span id="val_subtotal">0</span></span></div>
+        <div class="total-row"><span>IVA (19%):</span><span>$ <span id="val_iva">0</span></span></div>
+        <div class="total-row final"><span>TOTAL:</span><span>$ <span id="val_total">0</span></span></div>
+    </div>
+
+    <div style="clear: both;"></div>
+    <button class="btn btn-generate" onclick="generarPDF()">GENERAR COTIZACIÓN PDF</button>
+</div>
+
+<script>
+    // --- CONFIGURACIÓN SUPABASE ---
+    const supabaseUrl = 'https://fpvvbitexaspktkinfxv.supabase.co';
+    const supabaseKey = 'https://fpvvbitexaspktkinfxv.supabase.co/rest/v1/';
+    const _supabase = supabase.createClient(supabaseUrl, supabaseKey);
+
+    let clienteActivo = null;
+    let items = [];
+
+    async function buscarCliente(val) {
+        if (val.length < 3) { document.getElementById('resultados_busqueda').innerHTML = ''; return; }
+        const { data } = await _supabase.from('clientes').select('*').ilike('razon_social', `%${val}%`).limit(5);
+        
+        let html = '';
+        data.forEach(c => {
+            html += `<div class="resultado-item" onclick='seleccionarCliente(${JSON.stringify(c)})'>${c.razon_social} (${c.rut})</div>`;
+        });
+        document.getElementById('resultados_busqueda').innerHTML = html;
+    }
+
+    function seleccionarCliente(c) {
+        clienteActivo = c;
+        document.getElementById('resultados_busqueda').innerHTML = '';
+        const display = document.getElementById('datos_cliente_display');
+        display.style.display = 'block';
+        display.innerHTML = `<strong>Señor(es):</strong> ${c.razon_social}<br><strong>RUT:</strong> ${c.rut}<br><strong>Dirección:</strong> ${c.direccion_despacho || 'S/D'}`;
+    }
+
+    function agregarFila() {
+        const id = Date.now();
+        items.push({ id, codigo: '', descripcion: '', cantidad: 1, precio: 0 });
+        renderTabla();
+    }
+
+    function actualizarItem(id, campo, valor) {
+        const item = items.find(i => i.id === id);
+        item[campo] = valor;
+        calcular();
+    }
+
+    function calcular() {
+        let subtotal = 0;
+        items.forEach(i => subtotal += (i.cantidad * i.precio));
+        const iva = Math.round(subtotal * 0.19);
+        const total = subtotal + iva;
+
+        document.getElementById('val_subtotal').innerText = subtotal.toLocaleString('es-CL');
+        document.getElementById('val_iva').innerText = iva.toLocaleString('es-CL');
+        document.getElementById('val_total').innerText = total.toLocaleString('es-CL');
+    }
+
+    function renderTabla() {
+        const tbody = document.getElementById('cuerpo_tabla');
+        tbody.innerHTML = '';
+        items.forEach(i => {
+            tbody.innerHTML += `
+                <tr>
+                    <td><input type="text" value="${i.codigo}" onchange="actualizarItem(${i.id}, 'codigo', this.value)"></td>
+                    <td><input type="text" value="${i.descripcion}" onchange="actualizarItem(${i.id}, 'descripcion', this.value)"></td>
+                    <td><input type="number" value="${i.cantidad}" onchange="actualizarItem(${i.id}, 'cantidad', parseInt(this.value))"></td>
+                    <td><input type="number" value="${i.precio}" onchange="actualizarItem(${i.id}, 'precio', parseFloat(this.value))"></td>
+                    <td>$ ${(i.cantidad * i.precio).toLocaleString('es-CL')}</td>
+                    <td><button onclick="items = items.filter(it => it.id !== ${i.id}); renderTabla(); calcular();">x</button></td>
+                </tr>
+            `;
+        });
+    }
+
+    async function generarPDF() {
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF();
+
+        // Logo / Cabecera [cite: 22, 23]
+        doc.setFontSize(18); doc.setTextColor(0, 86, 179);
+        doc.text("ERSE ELECTRIC SPA", 10, 20);
+        doc.setFontSize(10); doc.setTextColor(50);
+        doc.text("RUT: 77.638.085-7", 10, 26);
+        doc.text("Email: ventas@erse.cl | Web: www.erse.cl", 10, 31);
+
+        // N° Cotización [cite: 28, 29]
+        doc.setFontSize(16); doc.setTextColor(217, 83, 79);
+        doc.text(`COTIZACIÓN N° ${document.getElementById('num_cot').value}`, 140, 20);
+
+        // Datos Cliente 
+        doc.setTextColor(0);
+        doc.setFontSize(10);
+        if (clienteActivo) {
+            doc.text(`SEÑOR(ES): ${clienteActivo.razon_social}`, 10, 45);
+            doc.text(`R.U.T.: ${clienteActivo.rut}`, 10, 51);
+            doc.text(`DIRECCIÓN: ${clienteActivo.direccion_despacho || 'S/D'}`, 10, 57);
+        }
+
+        // Tabla Items [cite: 31]
+        const data = items.map((i, index) => [index + 1, i.codigo, i.descripcion, i.cantidad, `$ ${i.precio.toLocaleString('es-CL')}`, `$ ${(i.cantidad * i.precio).toLocaleString('es-CL')}`]);
+        doc.autoTable({
+            startY: 70,
+            head: [['#', 'CÓDIGO', 'DETALLE', 'CANT.', 'PRECIO', 'TOTAL']],
+            body: data,
+            theme: 'striped',
+            headStyles: { fillColor: [0, 86, 179] }
+        });
+
+        // Totales y Datos Bancarios [cite: 34, 35, 37]
+        let finalY = doc.lastAutoTable.finalY + 10;
+        doc.text(`Subtotal: $ ${document.getElementById('val_subtotal').innerText}`, 140, finalY);
+        doc.text(`IVA (19%): $ ${document.getElementById('val_iva').innerText}`, 140, finalY + 6);
+        doc.setFontSize(12); doc.text(`TOTAL: $ ${document.getElementById('val_total').innerText}`, 140, finalY + 14);
+
+        doc.setFontSize(9);
+        doc.text("DATOS BANCARIOS:", 10, finalY + 10);
+        doc.text("ERSE ELECTRIC SPA - RUT: 77.638.085-7", 10, finalY + 16);
+        doc.text("Banco Santander - Cta Cte: 88413903", 10, finalY + 21);
+
+        doc.save(`Cotizacion_ERSE_${document.getElementById('num_cot').value}.pdf`);
+    }
+</script>
+</body>
+</html>
